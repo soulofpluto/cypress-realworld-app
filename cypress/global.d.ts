@@ -29,6 +29,9 @@ declare namespace Cypress {
     query: object | [object];
   };
 
+  /** Usuário criado pelo próprio teste: senha em texto puro e conta bancária conhecidas. */
+  type TestUser = User & { password: string; bankAccountId: string };
+
   type LoginOptions = {
     rememberUser: boolean;
   };
@@ -52,6 +55,21 @@ declare namespace Cypress {
      * No cenário "fault" a limpeza é omitida para induzir o test smell Mystery Guest.
      */
     resetState(): Chainable<any>;
+
+    /**
+     * TCC (cenário refactored): cria via API um usuário novo e exclusivo do teste,
+     * com senha conhecida e uma conta bancária (evita o diálogo de onboarding).
+     */
+    createTestUser(label: string): Chainable<TestUser>;
+
+    /**
+     * TCC (cenário refactored): cria via API uma transação enviada por `sender`.
+     */
+    createTransactionByApi(
+      sender: TestUser,
+      receiver: TestUser,
+      payload: { transactionType: "payment" | "request"; amount: number; description: string }
+    ): Chainable<Transaction>;
 
     /**
      *  Cypress task for directly querying to the database within tests

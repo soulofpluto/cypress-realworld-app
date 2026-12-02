@@ -13,7 +13,7 @@
  *   --runs      número de repetições              (padrão: 1)
  *   --run-id    rótulo inicial da repetição       (padrão: 1; usado pelo CI, uma execução por job)
  *   --label     rótulo da configuração de hardware (padrão: "local")
- *   --spec      glob dos specs                      (padrão: cypress/tests/ui/*.spec.ts)
+ *   --spec      glob dos specs                      (padrão: cypress/tests/ui/*.spec.ts; ui-refactored/ no cenário refactored)
  *   --browser   navegador                           (padrão: electron)
  *   --out       diretório de saída                  (padrão: experiment-results)
  */
@@ -37,7 +37,10 @@ const scenario = args.scenario || "baseline";
 const runs = Number(args.runs || 1);
 const firstRunId = Number(args["run-id"] || 1);
 const label = args.label || "local";
-const spec = args.spec || "cypress/tests/ui/*.spec.ts";
+// O cenário refactored roda a versão refatorada da suíte (mesmos 58 testes, com os que
+// dependiam do seed reescritos para criar os próprios dados via API).
+const defaultSpecDir = scenario === "refactored" ? "ui-refactored" : "ui";
+const spec = args.spec || `cypress/tests/${defaultSpecDir}/*.spec.ts`;
 const browser = args.browser || "electron";
 const outDir = path.resolve(args.out || "experiment-results");
 

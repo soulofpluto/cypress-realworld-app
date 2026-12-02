@@ -4,6 +4,7 @@
 import { pick } from "lodash/fp";
 import { differenceInMonths, parse as parseDate } from "date-fns";
 import { isMobile } from "./utils";
+import type { User, Transaction } from "../../src/models";
 
 // Import Cypress Percy plugin command (https://docs.percy.io/docs/cypress)
 import "@percy/cypress";
@@ -383,6 +384,59 @@ Cypress.Commands.add("resetState", () => {
   }
 
   cy.task("db:seed");
+});
+
+// TCC – cenário refactored: fábricas de dados via API (fim do Mystery Guest).
+// Cada teste cria os usuários e transações de que precisa, com valores declarados
+// no próprio teste, em vez de buscar registros preexistentes no seed.
+Cypress.Commands.add("createTestUser", (label: string) => {
+  const apiUrl = Cypress.expose("apiUrl");
+  const uid = `${Date.now()}${Cypress._.random(1000, 9999)}`;
+  const password = `pw-${uid}`;
+
+  return cy
+    .request("POST", `${apiUrl}/users`, {
+      firstName: `${label}${uid}`,
+      lastName: "Teste",
+      username: `tcc_${label.toLowerCase()}_${uid}`,
+      password,
+      email: `tcc_${label.toLowerCase()}_${uid}@example.com`,
+      phoneNumber: "5591999999999",
+      balance: 100000,
+      avatar: `https://api.dicebear.com/9.x/pixel-art/svg?seed=${uid}`,
+      defaultPrivacyLevel: "public",
+    })
+    .then(({ body }) => {
+      const user = body.user as User;
+      cy.loginByApi(user.username, password);
+      return cy
+        .request("POST", `${apiUrl}/bankAccounts`, {
+          bankName: `Banco ${label}`,
+          accountNumber: "123456789",
+          routingNumber: "987654321",
+        })
+        .then(({ body: bankBody }) => {
+          cy.request("POST", `${apiUrl}/logout`);
+          return cy.wrap({ ...user, password, bankAccountId: bankBody.account.id }, { log: false });
+        });
+    });
+});
+
+Cypress.Commands.add("createTransactionByApi", (sender, receiver, payload) => {
+  const apiUrl = Cypress.expose("apiUrl");
+
+  cy.loginByApi(sender.username, sender.password);
+  return cy
+    .request("POST", `${apiUrl}/transactions`, {
+      ...payload,
+      source: sender.bankAccountId,
+      receiverId: receiver.id,
+      privacyLevel: "public",
+    })
+    .then(({ body }) => {
+      cy.request("POST", `${apiUrl}/logout`);
+      return cy.wrap(body.transaction as Transaction, { log: false });
+    });
 });
 
 Cypress.Commands.add("loginByGoogleApi", () => {
