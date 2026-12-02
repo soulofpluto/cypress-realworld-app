@@ -14,6 +14,8 @@
  *   --run-id    rótulo inicial da repetição       (padrão: 1; usado pelo CI, uma execução por job)
  *   --label     rótulo da configuração de hardware (padrão: "local")
  *   --spec      glob dos specs                      (padrão: cypress/tests/ui/*.spec.ts; ui-refactored/ no cenário refactored)
+ *   --order     shuffle | fixed                    (padrão: shuffle; ordem dos specs a cada execução)
+ *   --seed      semente do embaralhamento          (padrão: número da execução)
  *   --browser   navegador                           (padrão: electron)
  *   --out       diretório de saída                  (padrão: experiment-results)
  */
@@ -40,13 +42,55 @@ const label = args.label || "local";
 // O cenário refactored roda a versão refatorada da suíte (mesmos 58 testes, com os que
 // dependiam do seed reescritos para criar os próprios dados via API).
 const defaultSpecDir = scenario === "refactored" ? "ui-refactored" : "ui";
-const spec = args.spec || `cypress/tests/${defaultSpecDir}/*.spec.ts`;
+// Ordem dos specs: "shuffle" (padrão) embaralha a cada execução, simulando a distribuição
+// variável de specs em um CI paralelo; "fixed" usa a ordem alfabética. A semente padrão é o
+// número da execução, então a execução #k usa a mesma ordem em todos os cenários e perfis
+// de hardware (comparação pareada).
+const order = args.order || "shuffle";
 const browser = args.browser || "electron";
 const outDir = path.resolve(args.out || "experiment-results");
 
 if (!["baseline", "fault", "refactored"].includes(scenario)) {
   console.error(`Cenário inválido: ${scenario}`);
   process.exit(2);
+}
+if (!["shuffle", "fixed"].includes(order)) {
+  console.error(`Ordem inválida: ${order}`);
+  process.exit(2);
+}
+
+// PRNG determinístico (mulberry32) para que a ordem de cada execução seja reproduzível.
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function shuffled(list, seed) {
+  const rand = mulberry32(seed);
+  const out = [...list];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
+// Lista de specs da execução. Com --spec, o glob é repassado ao Cypress como está (sem embaralhar).
+function specsFor(seed) {
+  if (args.spec) return { spec: args.spec, specOrder: null };
+  const dir = path.join("cypress", "tests", defaultSpecDir);
+  const files = fs
+    .readdirSync(dir)
+    .filter((f) => f.endsWith(".spec.ts"))
+    .sort();
+  const ordered = order === "shuffle" ? shuffled(files, seed) : files;
+  return { spec: ordered.map((f) => `${dir}/${f}`.replace(/\\/g, "/")), specOrder: ordered };
 }
 
 fs.mkdirSync(outDir, { recursive: true });
@@ -58,7 +102,10 @@ process.env.TEST_RETRIES = "0";
 async function main() {
   for (let i = 0; i < runs; i++) {
     const runId = firstRunId + i;
+    const seed = Number(args.seed || runId) + i * (args.seed ? 1 : 0);
+    const { spec, specOrder } = specsFor(seed);
     console.log(`\n=== Cenário ${scenario} | ${label} | execução ${runId} ===`);
+    if (specOrder) console.log(`Ordem dos specs (${order}, semente ${seed}): ${specOrder.join(" → ")}`);
 
     const startedAt = new Date();
     const results = await cypress.run({
@@ -92,6 +139,9 @@ async function main() {
       scenario,
       label,
       runId,
+      order,
+      seed: specOrder ? seed : null,
+      specOrder,
       startedAt: startedAt.toISOString(),
       wallClockMs,
       cypressDurationMs: results.totalDuration,

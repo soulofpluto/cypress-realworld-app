@@ -5,8 +5,11 @@
  * Agrega os JSONs gerados por run-experiment.js e calcula, por grupo (cenário × hardware):
  *   - Flaky Test Rate: % de testes que passaram em alguma execução e falharam em outra
  *   - Determinismo:    % de testes com o mesmo resultado em todas as execuções
+ *   - Testes com falha: testes que falharam em ao menos uma execução (flaky + sempre falha)
+ *   - Taxa de falha:   % de execuções de teste que falharam (descritiva)
  *   - Duração da build: média, desvio padrão, mínimo e máximo (wall clock do Cypress)
- * Também compara cada cenário com o baseline (teste exato de Fisher, bicaudal).
+ * Também compara cada cenário com o baseline (teste exato de Fisher, bicaudal), tanto para os
+ * testes flaky quanto para os testes com falha.
  *
  * Uso:
  *   node scripts/experiment/analyze-results.js [diretório]   (padrão: experiment-results)
@@ -107,6 +110,8 @@ for (const g of groups.values()) {
   const total = byTest.size;
   const durations = g.runs.map((r) => r.wallClockMs / 1000);
   const greenBuilds = g.runs.filter((r) => r.totals.failed === 0).length;
+  const execs = [...byTest.values()].reduce((a, t) => a + t.passed + t.failed, 0);
+  const execFailed = [...byTest.values()].reduce((a, t) => a + t.failed, 0);
 
   summaries.push({
     scenario: g.scenario,
@@ -116,6 +121,10 @@ for (const g of groups.values()) {
     flaky,
     alwaysPass,
     alwaysFail,
+    withFailure: flaky + alwaysFail,
+    execs,
+    execFailed,
+    failRate: execs ? execFailed / execs : 0,
     flakyRate: total ? flaky / total : 0,
     determinism: total ? (alwaysPass + alwaysFail) / total : 0,
     greenBuildRate: greenBuilds / g.runs.length,
@@ -144,14 +153,14 @@ fs.writeFileSync(path.join(dir, "per-test.csv"), toCsv(perTestRows));
 const md = [];
 md.push("# Resultados do experimento\n");
 md.push(
-  "| Cenário | Hardware | Execuções | Testes | Flaky | Flaky Test Rate | Determinismo | Sempre falha | Builds verdes | Duração média (s) | DP (s) |"
+  "| Cenário | Hardware | Execuções | Testes | Flaky | Flaky Test Rate | Determinismo | Sempre falha | Testes com falha | Taxa de falha | Builds verdes | Duração média (s) | DP (s) |"
 );
-md.push("|---|---|---|---|---|---|---|---|---|---|---|");
+md.push("|---|---|---|---|---|---|---|---|---|---|---|---|---|");
 for (const s of summaries) {
   md.push(
     `| ${s.scenario} | ${s.label} | ${s.runs} | ${s.tests} | ${s.flaky} | ${pct(s.flakyRate)} | ${pct(
       s.determinism
-    )} | ${s.alwaysFail} | ${pct(s.greenBuildRate)} | ${s1(s.durMean)} | ${s1(s.durSd)} |`
+    )} | ${s.alwaysFail} | ${s.withFailure} | ${pct(s.failRate)} | ${pct(s.greenBuildRate)} | ${s1(s.durMean)} | ${s1(s.durSd)} |`
   );
 }
 
@@ -166,19 +175,44 @@ for (const s of summaries) {
   md.push(`| ${s.label} | ${s.scenario} | ${s.flaky}/${s.tests} | ${b.flaky}/${b.tests} | ${p.toFixed(4)} |`);
 }
 
-const flakyTests = perTestRows.filter((r) => r.classification === "flaky");
-if (flakyTests.length) {
-  md.push("\n## Testes instáveis identificados\n");
-  md.push("| Cenário | Hardware | Spec | Teste | Passou | Falhou |");
-  md.push("|---|---|---|---|---|---|");
-  for (const t of flakyTests) {
-    md.push(`| ${t.scenario} | ${t.label} | ${t.spec} | ${t.title.replace(/\|/g, "\\|")} | ${t.passed} | ${t.failed} |`);
+md.push("\n## Comparação com o baseline (teste exato de Fisher, testes com falha vs. sem falha)\n");
+md.push("| Hardware | Cenário | Com falha (cenário) | Com falha (baseline) | p-valor |");
+md.push("|---|---|---|---|---|");
+for (const s of summaries) {
+  if (s.scenario === "baseline") continue;
+  const b = summaries.find((x) => x.scenario === "baseline" && x.label === s.label);
+  if (!b) continue;
+  const p = fisherExact(s.withFailure, s.tests - s.withFailure, b.withFailure, b.tests - b.withFailure);
+  md.push(`| ${s.label} | ${s.scenario} | ${s.withFailure}/${s.tests} | ${b.withFailure}/${b.tests} | ${p.toFixed(4)} |`);
+}
+
+const classLabel = { flaky: "flaky", always_fail: "sempre falha" };
+const failingTests = perTestRows
+  .filter((r) => r.classification !== "always_pass")
+  .sort(
+    (a, b) =>
+      a.label.localeCompare(b.label) ||
+      order[a.scenario] - order[b.scenario] ||
+      a.spec.localeCompare(b.spec) ||
+      a.title.localeCompare(b.title)
+  );
+if (failingTests.length) {
+  md.push("\n## Testes com falha\n");
+  md.push("| Cenário | Hardware | Spec | Teste | Classificação | Passou | Falhou |");
+  md.push("|---|---|---|---|---|---|---|");
+  for (const t of failingTests) {
+    md.push(
+      `| ${t.scenario} | ${t.label} | ${t.spec} | ${t.title.replace(/\|/g, "\\|")} | ${classLabel[t.classification]} | ${t.passed} | ${t.failed} |`
+    );
   }
 }
 
 md.push(
   "\n> **Flaky**: passou e falhou entre execuções do mesmo cenário. **Sempre falha**: falha determinística " +
-    "(teste quebrado, não instável). **Determinismo** = (sempre passa + sempre falha) / testes."
+    "(teste quebrado, não instável). **Determinismo** = (sempre passa + sempre falha) / testes. " +
+    "**Testes com falha** = flaky + sempre falha. **Taxa de falha** = execuções de teste reprovadas / " +
+    "execuções de teste (descritiva: as execuções de um mesmo teste não são independentes, por isso o " +
+    "teste de Fisher usa a contagem de testes)."
 );
 
 const report = md.join("\n");

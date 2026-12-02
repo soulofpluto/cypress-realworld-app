@@ -11,11 +11,11 @@ on:
     inputs:
       runs:
         description: "Repetições por combinação (cenário × hardware)"
-        default: "10"
+        default: "30"
         required: true
       scenarios:
         description: 'Cenários (JSON). Ex.: ["baseline","fault","refactored"]'
-        default: '["baseline","fault"]'
+        default: '["baseline","fault","refactored"]'
         required: true
       hardware:
         description: "Perfis de hardware do container (JSON com label e options do docker)"
