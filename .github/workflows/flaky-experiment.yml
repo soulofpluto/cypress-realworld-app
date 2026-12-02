@@ -62,7 +62,7 @@ jobs:
         scenario: ${{ fromJSON(inputs.scenarios) }}
         hw: ${{ fromJSON(inputs.hardware) }}
         run: ${{ fromJSON(needs.setup.outputs.runs) }}
-    name: ${{ matrix.scenario }} | ${{ matrix.hw.label }} | #${{ matrix.run }}
+    name: "${{ matrix.scenario }} | ${{ matrix.hw.label }} | #${{ matrix.run }}"
     container:
       image: cypress/browsers:22.20.0
       options: --user 1001 ${{ matrix.hw.options }}
@@ -72,17 +72,27 @@ jobs:
         with:
           name: build
           path: build
-      - name: Executar suíte (${{ matrix.scenario }})
+      # A action só instala as dependências (e o binário do Cypress, com cache).
+      # O wait-on embutido nela falha logo na primeira conexão recusada quando o
+      # GitHub força a action a rodar em Node 24, por isso a aplicação é iniciada
+      # e aguardada no passo seguinte.
+      - name: Instalar dependências
         uses: cypress-io/github-action@v6
         with:
-          start: yarn start:ci
-          wait-on: "http://localhost:3000"
-          wait-on-timeout: 120
-          command: >-
-            node scripts/experiment/run-experiment.js
-            --scenario ${{ matrix.scenario }}
-            --label ${{ matrix.hw.label }}
-            --run-id ${{ matrix.run }}
+          runTests: false
+      - name: Executar suíte (${{ matrix.scenario }})
+        run: |
+          yarn start:ci > app.log 2>&1 &
+          # Espera o front (3000) e a API (3001) responderem antes de iniciar o Cypress.
+          if ! yarn wait-on --timeout 180000 http-get://localhost:3000 http-get://localhost:3001/testData/users; then
+            echo "Aplicação não subiu a tempo. Log da aplicação:"
+            cat app.log
+            exit 1
+          fi
+          node scripts/experiment/run-experiment.js \
+            --scenario ${{ matrix.scenario }} \
+            --label ${{ matrix.hw.label }} \
+            --run-id ${{ matrix.run }} \
             --browser chrome
       - uses: actions/upload-artifact@v4
         if: always()
