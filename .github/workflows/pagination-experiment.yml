@@ -1,0 +1,128 @@
+# TCC – Etapa complementar: instabilidade por assincronismo (testes de paginação)
+# Compara os testes de paginação originais (pagination-original) com a versão corrigida
+# (pagination-fixed), que espera a máquina de estados do feed sair de "loading" antes de
+# pedir a última página. Os dois cenários usam o reseed do baseline; a única diferença é a correção.
+#
+# Cada job executa o spec de paginação "runs_per_job" vezes seguidas; com "shards" jobs por
+# combinação, cada cenário e perfil de hardware soma shards × runs_per_job execuções.
+#
+# Disparo manual: aba Actions → "Experimento Paginação (TCC)" → Run workflow.
+name: Experimento Paginação (TCC)
+
+on:
+  workflow_dispatch:
+    inputs:
+      shards:
+        description: "Jobs por combinação (cenário × hardware)"
+        default: "15"
+        required: true
+      runs_per_job:
+        description: "Execuções do spec em cada job"
+        default: "10"
+        required: true
+      hardware:
+        description: "Perfis de hardware do container (JSON com label e options do docker)"
+        default: '[{"label":"restrito-1cpu-3gb","options":"--cpus 1 --memory 3g"},{"label":"sem-limite","options":""}]'
+        required: true
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.shards.outputs.shards }}
+    steps:
+      - id: shards
+        run: node -e "const n=Number(process.env.N); console.log('shards='+JSON.stringify(Array.from({length:n},(_,i)=>i+1)))" >> "$GITHUB_OUTPUT"
+        env:
+          N: ${{ inputs.shards }}
+
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: cypress/browsers:22.20.0
+      options: --user 1001
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar dependências
+        uses: cypress-io/github-action@v6
+        with:
+          runTests: false
+      - run: yarn build:ci
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build
+          if-no-files-found: error
+          path: build
+
+  experiment:
+    needs: [setup, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        scenario: ["pagination-original", "pagination-fixed"]
+        hw: ${{ fromJSON(inputs.hardware) }}
+        shard: ${{ fromJSON(needs.setup.outputs.shards) }}
+    name: "${{ matrix.scenario }} | ${{ matrix.hw.label }} | job ${{ matrix.shard }}"
+    container:
+      image: cypress/browsers:22.20.0
+      options: --user 1001 ${{ matrix.hw.options }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: build
+          path: build
+      # Mesma solução do workflow principal: a action só instala as dependências, e a
+      # aplicação é iniciada e aguardada no passo seguinte.
+      - name: Instalar dependências
+        uses: cypress-io/github-action@v6
+        with:
+          runTests: false
+      - name: Executar paginação (${{ matrix.scenario }})
+        run: |
+          yarn start:ci > app.log 2>&1 &
+          if ! yarn wait-on --timeout 180000 http-get://localhost:3000 http-get://localhost:3001/testData/users; then
+            echo "Aplicação não subiu a tempo. Log da aplicação:"
+            cat app.log
+            exit 1
+          fi
+          # Numeração contínua das execuções: o job k usa os números (k-1)*R+1 a k*R.
+          FIRST=$(( (${{ matrix.shard }} - 1) * ${{ inputs.runs_per_job }} + 1 ))
+          node scripts/experiment/run-experiment.js \
+            --scenario ${{ matrix.scenario }} \
+            --label ${{ matrix.hw.label }} \
+            --run-id "$FIRST" \
+            --runs ${{ inputs.runs_per_job }} \
+            --browser chrome
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-${{ matrix.scenario }}-${{ matrix.hw.label }}-${{ matrix.shard }}
+          path: experiment-results/
+          if-no-files-found: warn
+
+  analyze:
+    needs: experiment
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: result-*
+          path: experiment-results
+          merge-multiple: true
+      - name: Calcular métricas
+        run: |
+          node scripts/experiment/analyze-results.js experiment-results --reference pagination-original
+          cat experiment-results/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: analise-paginacao
+          path: experiment-results/

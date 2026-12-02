@@ -50,7 +50,11 @@ const order = args.order || "shuffle";
 const browser = args.browser || "electron";
 const outDir = path.resolve(args.out || "experiment-results");
 
-if (!["baseline", "fault", "refactored"].includes(scenario)) {
+// Etapa complementar (assincronismo): cada cenário roda só o spec de paginação correspondente,
+// em cypress/tests/async/, com o gerenciamento de estado do baseline (reseed).
+const PAGINATION_SCENARIOS = ["pagination-original", "pagination-fixed"];
+
+if (!["baseline", "fault", "refactored", ...PAGINATION_SCENARIOS].includes(scenario)) {
   console.error(`Cenário inválido: ${scenario}`);
   process.exit(2);
 }
@@ -84,6 +88,9 @@ function shuffled(list, seed) {
 // Lista de specs da execução. Com --spec, o glob é repassado ao Cypress como está (sem embaralhar).
 function specsFor(seed) {
   if (args.spec) return { spec: args.spec, specOrder: null };
+  if (PAGINATION_SCENARIOS.includes(scenario)) {
+    return { spec: `cypress/tests/async/${scenario}.spec.ts`, specOrder: null };
+  }
   const dir = path.join("cypress", "tests", defaultSpecDir);
   const files = fs
     .readdirSync(dir)

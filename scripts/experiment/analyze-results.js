@@ -19,7 +19,12 @@
 const fs = require("fs");
 const path = require("path");
 
-const dir = path.resolve(process.argv[2] || "experiment-results");
+const cli = process.argv.slice(2);
+const refIdx = cli.indexOf("--reference");
+// Cenário de referência das comparações (padrão: baseline; na etapa complementar, pagination-original).
+const reference = refIdx >= 0 ? cli[refIdx + 1] : "baseline";
+const dirArg = cli.filter((a, i) => !a.startsWith("--") && cli[i - 1] !== "--reference")[0];
+const dir = path.resolve(dirArg || "experiment-results");
 
 function listJson(d) {
   return fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => {
@@ -135,7 +140,7 @@ for (const g of groups.values()) {
   });
 }
 
-const order = { baseline: 0, fault: 1, refactored: 2 };
+const order = { baseline: 0, fault: 1, refactored: 2, "pagination-original": 3, "pagination-fixed": 4 };
 summaries.sort((a, b) => a.label.localeCompare(b.label) || order[a.scenario] - order[b.scenario]);
 
 // ---------- saída ----------
@@ -164,26 +169,39 @@ for (const s of summaries) {
   );
 }
 
-md.push("\n## Comparação com o baseline (teste exato de Fisher, testes flaky vs. não flaky)\n");
-md.push("| Hardware | Cenário | Flaky (cenário) | Flaky (baseline) | p-valor |");
+md.push(`\n## Comparação com ${reference} (teste exato de Fisher, testes flaky vs. não flaky)\n`);
+md.push("| Hardware | Cenário | Flaky (cenário) | Flaky (referência) | p-valor |");
 md.push("|---|---|---|---|---|");
 for (const s of summaries) {
-  if (s.scenario === "baseline") continue;
-  const b = summaries.find((x) => x.scenario === "baseline" && x.label === s.label);
+  if (s.scenario === reference) continue;
+  const b = summaries.find((x) => x.scenario === reference && x.label === s.label);
   if (!b) continue;
   const p = fisherExact(s.flaky, s.tests - s.flaky, b.flaky, b.tests - b.flaky);
   md.push(`| ${s.label} | ${s.scenario} | ${s.flaky}/${s.tests} | ${b.flaky}/${b.tests} | ${p.toFixed(4)} |`);
 }
 
-md.push("\n## Comparação com o baseline (teste exato de Fisher, testes com falha vs. sem falha)\n");
-md.push("| Hardware | Cenário | Com falha (cenário) | Com falha (baseline) | p-valor |");
+md.push(`\n## Comparação com ${reference} (teste exato de Fisher, testes com falha vs. sem falha)\n`);
+md.push("| Hardware | Cenário | Com falha (cenário) | Com falha (referência) | p-valor |");
 md.push("|---|---|---|---|---|");
 for (const s of summaries) {
-  if (s.scenario === "baseline") continue;
-  const b = summaries.find((x) => x.scenario === "baseline" && x.label === s.label);
+  if (s.scenario === reference) continue;
+  const b = summaries.find((x) => x.scenario === reference && x.label === s.label);
   if (!b) continue;
   const p = fisherExact(s.withFailure, s.tests - s.withFailure, b.withFailure, b.tests - b.withFailure);
   md.push(`| ${s.label} | ${s.scenario} | ${s.withFailure}/${s.tests} | ${b.withFailure}/${b.tests} | ${p.toFixed(4)} |`);
+}
+
+md.push(`
+## Comparação com ${reference} (teste exato de Fisher, execuções de teste reprovadas vs. aprovadas)
+`);
+md.push("| Hardware | Cenário | Reprovadas (cenário) | Reprovadas (referência) | p-valor |");
+md.push("|---|---|---|---|---|");
+for (const s of summaries) {
+  if (s.scenario === reference) continue;
+  const b = summaries.find((x) => x.scenario === reference && x.label === s.label);
+  if (!b) continue;
+  const p = fisherExact(s.execFailed, s.execs - s.execFailed, b.execFailed, b.execs - b.execFailed);
+  md.push(`| ${s.label} | ${s.scenario} | ${s.execFailed}/${s.execs} | ${b.execFailed}/${b.execs} | ${p.toFixed(4)} |`);
 }
 
 const classLabel = { flaky: "flaky", always_fail: "sempre falha" };
